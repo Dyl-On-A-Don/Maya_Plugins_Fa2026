@@ -23,6 +23,24 @@ Collapsible sections, most used first:
 - **Exceptions, not errors**: if a tool can't run, a pop-up says what's wrong and how to fix it (e.g. *"Cut needs edges but you have 4 faces selected -> switch to Edge mode (F10)..."*). Untick *Pop-up when a tool can't run* to only log to the Output box. Unexpected failures are also shown this way, with the traceback in *Details*.
 - Settings and open sections are remembered between sessions. *All Layout Options...* opens the full Layout window with the same settings.
 
+## Per-UDIM tile resolution (`udim_texel`)
+In the window's **Texel Density** section. Texel density = sqrt(UV area / 3D area) x texture resolution. Maya's *Set* scales the UVs, and scaling the mesh changes the 3D area. This tool changes the resolution of each UDIM tile instead, so density goes up without touching UVs or geometry, and without taking UV space from other shells. Substance Painter, Mari and most renderers support a different resolution for each tile.
+
+| Control | What it does |
+|---|---|
+| Tile table (*Scan Tiles*) | Each tile used by the selection (or by the whole scene): its resolution (*Default* or 256-16384), shell count, and density measured at that tile's resolution. Changing a resolution takes effect immediately and is saved in the scene. |
+| *Fit Tile Res* | Gives each selected tile the smallest power-of-two resolution that reaches the target density, by tile average or by its lowest shell. UVs are not changed. |
+| *Boost Density* 2x / 4x | Moves the selected shells, unscaled and in their exact layout, into an empty tile at 2x or 4x the source tile's resolution. If every shell in a tile is selected, the tile's own resolution goes up instead. |
+| *Set (scale)* | Classic set density that accounts for tile resolution: a shell in a 4K tile ends up half the size of the same shell in a 2K tile. |
+| *Export JSON* | Writes `<scene>_udim_tiles.json` with each tile's resolution, shell count and density, for texturing setup. |
+
+```python
+import UV_Sets_Substance_Prep.core.udim_texel as ut
+ut.set_tile_resolution(1002, 4096)
+ut.fit_resolutions(target=20.48, default=2048)
+ut.boost(factor=2)
+```
+
 ## Exceptions (`uv_errors`)
 Every operation, including the layout and checker functions, raises `UVToolError` with `.action`, `.problem`, `.fix` and `.details`:
 ```python
@@ -72,6 +90,7 @@ Maya_Plugins/
 │   │   ├── _common.py         selection / UV set / undo / scene-state helpers
 │   │   ├── uv_errors.py       UVToolError and the validators
 │   │   ├── uv_editor_ops.py   every UV operation, with input checks
+│   │   ├── udim_texel.py      per-UDIM tile resolution / density
 │   │   └── uv_layout.py       layout engine
 │   └── tools/                 what the user runs
 │       ├── uv_editor_panel.py UV Editor Tools window

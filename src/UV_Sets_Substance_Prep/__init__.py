@@ -11,7 +11,7 @@ instead of letting raw Maya errors through.
 """
 __version__ = "2.0.0"
 
-from .core import _common, uv_errors, uv_layout, uv_editor_ops  # noqa: F401
+from .core import _common, uv_errors, uv_layout, uv_editor_ops, udim_texel  # noqa: F401
 from .core.uv_errors import UVToolError  # noqa: F401
 from .tools import checker_toggle  # noqa: F401
 
@@ -39,7 +39,7 @@ def reload_all():
     """Developer helper: reload every module after editing, then reopen the window."""
     import importlib
     from .tools import uv_layout_ui, uv_editor_panel
-    for module in (_common, uv_errors, uv_layout, checker_toggle, uv_editor_ops,
+    for module in (_common, uv_errors, uv_layout, checker_toggle, uv_editor_ops, udim_texel,
                    uv_layout_ui, uv_editor_panel):
         importlib.reload(module)
     uv_layout_ui.install_uv_editor_menu()

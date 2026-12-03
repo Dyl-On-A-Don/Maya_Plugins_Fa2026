@@ -28,6 +28,7 @@ except ImportError:
 
 from . import checker_toggle
 from ..core import uv_editor_ops as ops
+from ..core import udim_texel as ut
 from ..core import uv_layout as lay
 from ..core.uv_errors import UVToolError
 
@@ -46,6 +47,21 @@ def _main_window():
 # --------------------------------------------------------------------------- #
 # Widgets
 # --------------------------------------------------------------------------- #
+class NoWheelCombo(QtWidgets.QComboBox):
+    """Combo that ignores the mouse wheel unless clicked into, so scrolling the
+    panel over the tile table can't change tile resolutions by accident."""
+
+    def __init__(self, parent=None):
+        super(NoWheelCombo, self).__init__(parent)
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
+
+    def wheelEvent(self, event):
+        if self.hasFocus():
+            super(NoWheelCombo, self).wheelEvent(event)
+        else:
+            event.ignore()
+
+
 class Section(QtWidgets.QWidget):
     """Collapsible section: a clickable header with an arrow and a body."""
     toggled = QtCore.Signal()
@@ -536,7 +552,7 @@ class UVEditorPanel(QtWidgets.QDialog):
 
     # ======================================================== 5 Texel density
     def _build_texel_density(self):
-        s = self.section("texel", "Texel Density", "get, set, match density")
+        s = self.section("texel", "Texel Density", "get, set, per-UDIM tile resolution")
         g = s.group("Texel density (px per scene unit)")
         self.map_size(g, "td_ms", value=2048)
         self.dspin(g, "td_value", "Density", 10.24, 0.0001, 1e6, 4, 1.0, tip="Pixels per scene unit (cm by default).")
@@ -547,10 +563,115 @@ class UVEditorPanel(QtWidgets.QDialog):
              lambda: ops.set_texel_density(self.v("td_value"), self.v("td_ms"))),
         ], per_row=2)
 
+        # ---- per-UDIM tile resolution: more pixels per tile instead of bigger shells
+        g = s.group("Per-UDIM tile resolution  (raise density with pixels, not scale)")
+        info = QtWidgets.QLabel(
+            "Each UDIM tile can have its own texture size. A 4K tile has twice the texel density of a "
+            "2K tile with the same UVs, so density goes up without scaling shells or the mesh. Tiles "
+            "left on 'Default' use the map size above. Stored in the scene.")
+        info.setWordWrap(True)
+        info.setStyleSheet("color: #8a8a8a;")
+        g.form.addRow(info)
+        self.tile_table = QtWidgets.QTableWidget(0, 5)
+        self.tile_table.setHorizontalHeaderLabels(["Tile", "Resolution", "Shells", "Density", "Min - Max"])
+        self.tile_table.verticalHeader().setVisible(False)
+        self.tile_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.tile_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.tile_table.horizontalHeader().setStretchLastSection(True)
+        self.tile_table.setMinimumHeight(150)
+        self.tile_table.setToolTip("Density is px per scene unit, measured at each tile's own resolution.")
+        g.form.addRow(self.tile_table)
+        self.buttons(g, [
+            ("Scan Tiles", "List the tiles used by the selection (whole scene if nothing is selected) "
+             "with their resolution and density.", self._scan_tiles),
+            ("Clear All", "Put every tile back on the default map size.", self._clear_tiles),
+            ("Export JSON", "Write tile -> resolution next to the scene file (<scene>_udim_tiles.json) "
+             "for Substance / Mari setup.", lambda: ut.export_manifest("", self.v("td_ms"))),
+        ])
+
+        g = s.group("Tile-aware density")
+        self.dspin(g, "tdt_value", "Target density", 20.48, 0.0001, 1e6, 4, 1.0,
+                   tip="Pixels per scene unit, counting each tile's own resolution.")
+        self.choice(g, "tdt_use", "Fit tiles by", [("Average of the tile's shells", "average"),
+                                                    ("Lowest shell (all reach it)", "lowest")])
+        self.choice(g, "tdt_max", "Max tile resolution", [(str(r), r) for r in ut.RESOLUTIONS[2:]], 8192)
+        self.buttons(g, [
+            ("Get", "Selection's density, each shell at its tile's resolution.", self._get_tile_td),
+            ("Fit Tile Res", "Pick the smallest resolution per tile that reaches the target. UVs and "
+             "geometry are not changed. Needs: meshes, faces or UVs.", self._fit_tiles),
+            ("Set (scale)", "Scale each shell to the target at its tile's resolution (shells in a 4K tile "
+             "end up half the size of those in a 2K tile).",
+             lambda: ut.set_density(self.v("tdt_value"), self.v("td_ms"))),
+        ])
+
+        g = s.group("Boost selected shells")
+        self.choice(g, "tdb_factor", "Boost", [("2x density", 2), ("4x density", 4)])
+        self.ispin(g, "tdb_tile", "Target tile", 0, 0, 1999,
+                   tip="0 = next free tile. Must be empty.")
+        self.buttons(g, [
+            ("Boost Density", "Move the selected shells, unscaled and keeping their layout, into a free "
+             "tile at 2x / 4x the resolution of the tile they came from. If you selected every shell in a "
+             "tile, that tile's own resolution goes up instead.", self._boost),
+        ], per_row=1)
+
     def _get_td(self):
         value = ops.get_texel_density(self.v("td_ms"))
         self.fields["td_value"][1](value)
         return "{:.4f} px/unit".format(value)
+
+    # ---- per-tile helpers
+    def _scan_tiles(self):
+        tiles = ut.measure_tiles(self.v("td_ms"))
+        t = self.tile_table
+        t.setRowCount(0)
+        default = self.v("td_ms")
+        for row, (tile, d) in enumerate(tiles.items()):
+            t.insertRow(row)
+            label = str(tile) + ("  (crosses: {})".format(d["crossing"]) if d["crossing"] else "")
+            t.setItem(row, 0, QtWidgets.QTableWidgetItem(label))
+            combo = NoWheelCombo()
+            combo.addItem("Default ({})".format(default), 0)
+            for r in ut.RESOLUTIONS:
+                combo.addItem(str(r), r)
+            combo.setCurrentIndex(max(combo.findData(d["resolution"] if d["override"] else 0), 0))
+            combo.currentIndexChanged.connect(lambda _=0, tl=tile, cb=combo: self._set_tile_res(tl, cb))
+            t.setCellWidget(row, 1, combo)
+            t.setItem(row, 2, QtWidgets.QTableWidgetItem(str(d["shells"])))
+            t.setItem(row, 3, QtWidgets.QTableWidgetItem("{:.2f}".format(d["density"])))
+            t.setItem(row, 4, QtWidgets.QTableWidgetItem("{:.2f} - {:.2f}".format(d["min"], d["max"])))
+        t.resizeColumnsToContents()
+        return "{} tile(s)".format(len(tiles))
+
+    def _set_tile_res(self, tile, combo):
+        self._run(lambda: ut.set_tile_resolution(tile, combo.currentData()), "Set Tile Resolution")
+        # rebuild after this signal returns: the table owns the combo that's emitting it
+        QtCore.QTimer.singleShot(0, self._refresh_tiles)
+
+    def _refresh_tiles(self):
+        """Re-scan after a change; a failed scan (e.g. empty scene) just clears the table."""
+        try:
+            self._scan_tiles()
+        except UVToolError:
+            self.tile_table.setRowCount(0)
+
+    def _clear_tiles(self):
+        ut.clear_tile_resolutions()
+        self._refresh_tiles()
+
+    def _get_tile_td(self):
+        value = ut.get_density(self.v("td_ms"))
+        self.fields["tdt_value"][1](value)
+        return "{:.4f} px/unit".format(value)
+
+    def _fit_tiles(self):
+        result = ut.fit_resolutions(self.v("tdt_value"), self.v("td_ms"), self.v("tdt_use"), self.v("tdt_max"))
+        self._refresh_tiles()
+        return result
+
+    def _boost(self):
+        result = ut.boost(self.v("tdb_factor"), self.v("td_ms"), self.v("tdb_tile"))
+        self._refresh_tiles()
+        return result
 
     # ============================================================ 6 Transform
     def _build_transform(self):
